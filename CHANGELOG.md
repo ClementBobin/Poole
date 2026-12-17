@@ -1,0 +1,7 @@
+# 1.0.0 (2026-12-17)
+
+### Features
+
+* enhance release workflow with semantic-release and version bump script ([15d0e56](https://github.com/ClementBobin/Poole/commit/15d0e56e9b0873c29ab39219975ace20d00e4870))
+* implement core functionality for Poole application with CI/CD workflows ([0d44451](https://github.com/ClementBobin/Poole/commit/0d44451a8b4364fd6db826f3403b82adeb59b83b))
+* initialize hydereport project with core functionality ([249954e](https://github.com/ClementBobin/Poole/commit/249954e087c8e299ea637543ea35d6e43acf7450))
