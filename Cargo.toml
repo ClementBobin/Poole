@@ -1,0 +1,13 @@
+[package]
+name = "hydereport"
+version = "0.1.0"
+edition = "2021"
+default-run = "hr"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+dirs = "5"
+eframe = "0.29"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+serde_json = "1"
