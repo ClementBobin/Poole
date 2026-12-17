@@ -1,6 +1,6 @@
 use anyhow::Result;
 use eframe::egui;
-use hydereport::*;
+use poole::*;
 use std::sync::mpsc::{channel, Receiver, Sender};
 
 type Done = Box<dyn FnOnce(&mut App) + Send>;
@@ -153,5 +153,5 @@ impl eframe::App for App {
 }
 
 fn main() -> eframe::Result<()> {
-    eframe::run_native("Hydereport", Default::default(), Box::new(|_| Ok(Box::new(App::new()))))
+    eframe::run_native("Poole", Default::default(), Box::new(|_| Ok(Box::new(App::new()))))
 }

@@ -1,29 +1,45 @@
-# hydereport
+# Poole
 
-Report, view and follow issues, discussions and releases across the Hydenix org.
+Report, view and follow issues, discussions and releases across a GitHub organisation.
 
-## Setup
-1. Create a GitHub OAuth App and tick **Enable Device Flow**. Only the client ID is needed (no secret).
-2. `devenv shell`
-3. `export HYDEREPORT_CLIENT_ID=<client id>` (set it at build time to embed it)
-4. `cargo run -- login`
+Poole is built in two independent parts:
+
+1. **The app** (`poole`, `poole-gui`): generic, contains no client ID and no organisation. Built and released automatically.
+2. **The config** (`config.toml`): the OAuth client ID and the organisation. Defined per machine or per fleet, outside the app, so changing it never needs a rebuild.
+
+## Configuration
+
+Lookup order, first hit wins:
+
+| Setting | Environment | Config file key |
+|---|---|---|
+| OAuth client ID | `POOLE_CLIENT_ID` or `POOLE_CLIENT_ID_FILE` | `client_id` or `client_id_file` |
+| Organisation | `POOLE_ORG` | `org` |
+
+Config files: `$POOLE_CONFIG` if set, otherwise `~/.config/poole/config.toml` then `/etc/poole/config.toml` (user overrides system). Last fallback: values set at build time (`POOLE_CLIENT_ID=... cargo build`). The organisation defaults to `Hydenix`.
+
+```toml
+client_id = "Iv1.xxxxxxxxxxxx"      # or: client_id_file = "/run/secrets/poole-client-id"
+org = "Hydenix"
+```
+
+Create a GitHub OAuth App with **Enable Device Flow** ticked. Only the client ID is needed, there is no client secret.
 
 ## Use
-    cargo run -- report shell --type bug --cmd "nixos-version"
-    cargo run -- list --mine
-    cargo run -- follow shell 12
-    cargo run -- check --notify
-    cargo run --bin hr-gui
 
-## Hourly notifications (home-manager)
-Run `cargo install --path .`, then:
+    poole login
+    poole report shell --type bug --cmd "nixos-version"
+    poole list --mine
+    poole follow shell 12
+    poole check --notify
+    poole-gui
 
-    systemd.user.services.hydereport.Service = {
-      Type = "oneshot";
-      Environment = "PATH=${pkgs.libnotify}/bin";
-      ExecStart = "%h/.cargo/bin/hr check --notify";
-    };
-    systemd.user.timers.hydereport = {
-      Timer = { OnCalendar = "hourly"; Persistent = true; };
-      Install.WantedBy = [ "timers.target" ];
-    };
+## Releases
+
+Commits on `main` follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`...). A bot keeps a "release" pull request up to date; merging it bumps the version, tags it, publishes the GitHub release and attaches Linux `x86_64` and `aarch64` tarballs with checksums. Nothing to run by hand.
+
+## Development
+
+    devenv shell
+    export POOLE_CLIENT_ID=<client id>
+    cargo run -- login

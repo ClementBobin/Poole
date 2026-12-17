@@ -1,9 +1,11 @@
 use anyhow::{bail, Context, Result};
+use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, fs, io::Write, os::unix::fs::OpenOptionsExt, path::PathBuf, process::{Command, Stdio}, thread, time::Duration};
+use std::{collections::BTreeMap, fs, io::Write, os::unix::fs::OpenOptionsExt, path::PathBuf, process::{Command, Stdio}, sync::OnceLock, thread, time::Duration};
 
-pub const ORG: &str = "Hydenix";
 const API: &str = "https://api.github.com";
+const DEFAULT_ORG: &str = "Hydenix";
+const APP: &str = "poole";
 
 #[derive(Clone)]
 pub struct Client { http: reqwest::blocking::Client, token: String }
@@ -12,19 +14,65 @@ pub struct Template { pub name: String, pub title: String, pub body: String, pub
 pub struct Item { pub repo: String, pub number: u64, pub title: String, pub updated: String, pub url: String }
 pub struct Device { pub code: String, pub url: String, device: String, interval: u64 }
 
+/// Deployment settings, so the same binary works for any OAuth app / organisation.
+/// Lookup order, first hit wins: environment, user file, system file, build-time default.
+///   env:  POOLE_CLIENT_ID, POOLE_CLIENT_ID_FILE, POOLE_ORG, POOLE_CONFIG (explicit file)
+///   file: ~/.config/poole/config.toml, then /etc/poole/config.toml
+///         client_id = "...", client_id_file = "/run/secrets/x", org = "..."
+#[derive(Deserialize, Default, Clone)]
+struct Config { client_id: Option<String>, client_id_file: Option<PathBuf>, org: Option<String> }
+
+fn read_config(path: PathBuf) -> Option<Config> {
+    toml::from_str(&fs::read_to_string(path).ok()?).ok()
+}
+fn config() -> &'static Config {
+    static C: OnceLock<Config> = OnceLock::new();
+    C.get_or_init(|| {
+        let files: Vec<PathBuf> = match std::env::var_os("POOLE_CONFIG") {
+            Some(p) => vec![p.into()],
+            None => dirs::config_dir().map(|d| d.join(APP).join("config.toml")).into_iter()
+                .chain([PathBuf::from("/etc/poole/config.toml")]).collect(),
+        };
+        let mut out = Config::default();
+        for c in files.into_iter().filter_map(read_config) {
+            out.client_id = out.client_id.or(c.client_id);
+            out.client_id_file = out.client_id_file.or(c.client_id_file);
+            out.org = out.org.or(c.org);
+        }
+        out
+    })
+}
+fn nonempty(v: Option<String>) -> Option<String> { v.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) }
+fn from_file(p: impl AsRef<std::path::Path>) -> Option<String> { nonempty(fs::read_to_string(p).ok()) }
+
+/// The organisation issues are reported to.
+pub fn org() -> String {
+    nonempty(std::env::var("POOLE_ORG").ok())
+        .or_else(|| nonempty(config().org.clone()))
+        .or_else(|| nonempty(option_env!("POOLE_ORG").map(String::from)))
+        .unwrap_or_else(|| DEFAULT_ORG.into())
+}
+
 pub fn dir() -> Result<PathBuf> {
-    let d = dirs::config_dir().context("no config dir")?.join("hydereport");
+    let base = dirs::config_dir().context("no config dir")?;
+    let d = base.join(APP);
+    // one-time migration from the old "hydereport" name
+    let old = base.join("hydereport");
+    if !d.exists() && old.exists() { let _ = fs::rename(&old, &d); }
     fs::create_dir_all(&d)?;
     Ok(d)
 }
 fn s(v: &Value) -> String { v.as_str().unwrap_or_default().to_string() }
 fn http() -> Result<reqwest::blocking::Client> {
-    Ok(reqwest::blocking::Client::builder().user_agent("hydereport").timeout(Duration::from_secs(30)).build()?)
+    Ok(reqwest::blocking::Client::builder().user_agent("poole").timeout(Duration::from_secs(30)).build()?)
 }
 fn client_id() -> Result<String> {
-    std::env::var("HYDEREPORT_CLIENT_ID").ok()
-        .or(option_env!("HYDEREPORT_CLIENT_ID").map(String::from))
-        .context("set HYDEREPORT_CLIENT_ID to your OAuth app client ID")
+    nonempty(std::env::var("POOLE_CLIENT_ID").ok())
+        .or_else(|| std::env::var_os("POOLE_CLIENT_ID_FILE").and_then(from_file))
+        .or_else(|| nonempty(config().client_id.clone()))
+        .or_else(|| config().client_id_file.as_ref().and_then(from_file))
+        .or_else(|| nonempty(option_env!("POOLE_CLIENT_ID").map(String::from)))
+        .context("no OAuth client ID: set POOLE_CLIENT_ID or client_id in poole/config.toml")
 }
 fn oauth(url: &str, form: &[(&str, &str)]) -> Result<Value> {
     Ok(http()?.post(url).header("Accept", "application/json").form(form).send()?.json()?)
@@ -55,7 +103,7 @@ pub fn login_wait(d: &Device) -> Result<Client> {
 
 impl Client {
     pub fn load() -> Result<Self> {
-        let token = fs::read_to_string(dir()?.join("token")).context("not logged in, run `hr login`")?;
+        let token = fs::read_to_string(dir()?.join("token")).context("not logged in, run `poole login`")?;
         Ok(Self { http: http()?, token: token.trim().into() })
     }
     fn send(&self, r: reqwest::blocking::RequestBuilder) -> Result<Value> {
@@ -73,13 +121,15 @@ impl Client {
         Ok(v["data"].clone())
     }
     pub fn repos(&self) -> Result<Vec<String>> {
-        let v = self.get(&format!("/orgs/{ORG}/repos?per_page=100"))?;
+        let org = org();
+        let v = self.get(&format!("/orgs/{org}/repos?per_page=100"))?;
         Ok(v.as_array().into_iter().flatten().filter(|r| r["archived"] != true).map(|r| s(&r["name"])).collect())
     }
     /// Repo templates first, then the org-wide ones in the .github repo.
     pub fn templates(&self, repo: &str) -> Result<Vec<Template>> {
-        let files = self.get(&format!("/repos/{ORG}/{repo}/contents/.github/ISSUE_TEMPLATE"))
-            .or_else(|_| self.get(&format!("/repos/{ORG}/.github/contents/.github/ISSUE_TEMPLATE")))
+        let org = org();
+        let files = self.get(&format!("/repos/{org}/{repo}/contents/.github/ISSUE_TEMPLATE"))
+            .or_else(|_| self.get(&format!("/repos/{org}/.github/contents/.github/ISSUE_TEMPLATE")))
             .unwrap_or_default();
         let mut out = vec![];
         for f in files.as_array().into_iter().flatten() {
@@ -91,11 +141,13 @@ impl Client {
         Ok(out)
     }
     pub fn create(&self, repo: &str, title: &str, body: &str, labels: &[String]) -> Result<String> {
-        let v = self.post(&format!("/repos/{ORG}/{repo}/issues"), json!({ "title": title, "body": body, "labels": labels }))?;
+        let org = org();
+        let v = self.post(&format!("/repos/{org}/{repo}/issues"), json!({ "title": title, "body": body, "labels": labels }))?;
         Ok(s(&v["html_url"]))
     }
     pub fn issues(&self, extra: &str) -> Result<Vec<Item>> {
-        let q = format!("org:{ORG} is:issue {extra}");
+        let org = org();
+        let q = format!("org:{org} is:issue {extra}");
         let v = self.send(self.http.get(format!("{API}/search/issues")).query(&[("q", q.as_str()), ("per_page", "50")]))?;
         Ok(v["items"].as_array().into_iter().flatten().map(|i| Item {
             repo: s(&i["repository_url"]).rsplit('/').next().unwrap_or_default().into(),
@@ -103,38 +155,43 @@ impl Client {
         }).collect())
     }
     pub fn view(&self, repo: &str, n: u64) -> Result<String> {
-        let i = self.get(&format!("/repos/{ORG}/{repo}/issues/{n}"))?;
-        let c = self.get(&format!("/repos/{ORG}/{repo}/issues/{n}/comments?per_page=100"))?;
+        let org = org();
+        let i = self.get(&format!("/repos/{org}/{repo}/issues/{n}"))?;
+        let c = self.get(&format!("/repos/{org}/{repo}/issues/{n}/comments?per_page=100"))?;
         let mut out = format!("#{n} {} [{}]\n{}\n\n{}\n", s(&i["title"]), s(&i["state"]), s(&i["html_url"]), s(&i["body"]));
         for c in c.as_array().into_iter().flatten() { out += &format!("\n--- {}\n{}\n", s(&c["user"]["login"]), s(&c["body"])) }
         Ok(out)
     }
     pub fn discussions(&self) -> Result<Vec<Item>> {
-        let v = self.graphql(format!(r#"{{ search(query: "org:{ORG} sort:updated-desc", type: DISCUSSION, first: 30) {{ nodes {{ ... on Discussion {{ number title url updatedAt repository {{ name }} }} }} }} }}"#))?;
+        let org = org();
+        let v = self.graphql(format!(r#"{{ search(query: "org:{org} sort:updated-desc", type: DISCUSSION, first: 30) {{ nodes {{ ... on Discussion {{ number title url updatedAt repository {{ name }} }} }} }} }}"#))?;
         Ok(v["search"]["nodes"].as_array().into_iter().flatten().map(|d| Item {
             repo: s(&d["repository"]["name"]), number: d["number"].as_u64().unwrap_or(0), title: s(&d["title"]), updated: s(&d["updatedAt"]), url: s(&d["url"]),
         }).collect())
     }
     pub fn discussion(&self, repo: &str, n: u64) -> Result<String> {
+        let org = org();
         let repo = json!(repo);
-        let v = self.graphql(format!(r#"{{ repository(owner: "{ORG}", name: {repo}) {{ discussion(number: {n}) {{ title url body comments(first: 50) {{ nodes {{ author {{ login }} body }} }} }} }} }}"#))?;
+        let v = self.graphql(format!(r#"{{ repository(owner: "{org}", name: {repo}) {{ discussion(number: {n}) {{ title url body comments(first: 50) {{ nodes {{ author {{ login }} body }} }} }} }} }}"#))?;
         let d = &v["repository"]["discussion"];
         let mut out = format!("{}\n{}\n\n{}\n", s(&d["title"]), s(&d["url"]), s(&d["body"]));
         for c in d["comments"]["nodes"].as_array().into_iter().flatten() { out += &format!("\n--- {}\n{}\n", s(&c["author"]["login"]), s(&c["body"])) }
         Ok(out)
     }
     pub fn follow(&self, repo: &str, n: u64, on: bool) -> Result<()> {
+        let org = org();
         let mut st = state()?;
         let key = format!("issue:{repo}#{n}");
-        if on { st.insert(key, s(&self.get(&format!("/repos/{ORG}/{repo}/issues/{n}"))?["updated_at"])); } else { st.remove(&key); }
+        if on { st.insert(key, s(&self.get(&format!("/repos/{org}/{repo}/issues/{n}"))?["updated_at"])); } else { st.remove(&key); }
         save(&st)
     }
     /// New releases, followed issues that changed, discussion activity.
     pub fn check(&self) -> Result<Vec<String>> {
+        let org = org();
         let (mut st, mut news) = (state()?, vec![]);
         let first = !st.keys().any(|k| k.starts_with("disc:"));
         for repo in self.repos()? {
-            let Ok(r) = self.get(&format!("/repos/{ORG}/{repo}/releases/latest")) else { continue };
+            let Ok(r) = self.get(&format!("/repos/{org}/{repo}/releases/latest")) else { continue };
             let tag = s(&r["tag_name"]);
             if st.insert(format!("rel:{repo}"), tag.clone()).as_ref() != Some(&tag) {
                 news.push(format!("Release {repo} {tag}: {}", s(&r["html_url"])));
@@ -143,7 +200,7 @@ impl Client {
         let followed: Vec<String> = st.keys().filter_map(|k| k.strip_prefix("issue:").map(String::from)).collect();
         for key in followed {
             let Some((repo, n)) = key.split_once('#') else { continue };
-            let i = self.get(&format!("/repos/{ORG}/{repo}/issues/{n}"))?;
+            let i = self.get(&format!("/repos/{org}/{repo}/issues/{n}"))?;
             let at = s(&i["updated_at"]);
             if st.insert(format!("issue:{key}"), at.clone()).as_ref() != Some(&at) {
                 news.push(format!("Updated {key}: {}", s(&i["html_url"])));

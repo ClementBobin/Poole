@@ -1,10 +1,10 @@
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use hydereport::*;
+use poole::*;
 use std::{fs, io::Write, process::Command};
 
 #[derive(Parser)]
-#[command(name = "hr", about = "Report and follow Hydenix issues")]
+#[command(name = "poole", about = "Report and follow issues of a GitHub organisation")]
 struct Cli { #[command(subcommand)] cmd: Cmd }
 
 #[derive(Subcommand)]
@@ -87,8 +87,9 @@ fn main() -> Result<()> {
         Cmd::Repos => println!("{}", gh.repos()?.join("\n")),
         Cmd::Report { repo, kind, extra } => report(gh, repo, kind, extra)?,
         Cmd::List { repo, mine } => {
+            let org = org();
             let mut q = String::from("is:open");
-            if let Some(r) = repo { q += &format!(" repo:{ORG}/{r}") }
+            if let Some(r) = repo { q += &format!(" repo:{org}/{r}") }
             if mine { q += " author:@me" }
             show(gh.issues(&q)?)
         }
@@ -100,7 +101,7 @@ fn main() -> Result<()> {
         Cmd::Check { notify } => {
             for n in gh.check()? {
                 println!("{n}");
-                if notify { Command::new("notify-send").args(["Hydenix", &n]).status()?; }
+                if notify { Command::new("notify-send").args(["Poole", &n]).status()?; }
             }
         }
     }
