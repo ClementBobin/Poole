@@ -1,33 +1,51 @@
-name: Release
+name: Release & Changelog
 
-# Conventional commits on main (feat:, fix:, ...) keep a release PR up to date.
-# Merging that PR bumps the version, tags it, creates the GitHub release and
-# this same run builds and attaches the binaries.
 on:
   push:
-    branches: [main]
+    branches:
+      - main
+  workflow_dispatch:
 
 permissions:
   contents: write
   pull-requests: write
 
 jobs:
-  release-please:
-    runs-on: ubuntu-24.04
+  release:
+    runs-on: ubuntu-latest
     outputs:
-      created: ${{ steps.rp.outputs.release_created }}
-      tag: ${{ steps.rp.outputs.tag_name }}
+      released: ${{ steps.release.outputs.released }}
+      tag: ${{ steps.release.outputs.tag }}
+
     steps:
-      - id: rp
-        uses: googleapis/release-please-action@v4
+      - uses: actions/checkout@v4
         with:
-          release-type: rust
-          package-name: poole
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js for release management
+        uses: actions/setup-node@v4
+        with:
+          node-version: "lts/*"
+
+      # Plugins are configured in .releaserc.json. They are installed next to
+      # semantic-release by npx, which (unlike `npm i -g`) lets it resolve them.
+      - name: Release
+        id: release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          npx --yes \
+            -p semantic-release \
+            -p @semantic-release/changelog \
+            -p @semantic-release/git \
+            -p @semantic-release/exec \
+            semantic-release
 
   # Build 1: the generic app. It contains no client ID and no organisation.
   build:
-    needs: release-please
-    if: needs.release-please.outputs.created == 'true'
+    needs: release
+    if: needs.release.outputs.released == 'true'
     strategy:
       matrix:
         include:
@@ -37,7 +55,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.release-please.outputs.tag }}
+          ref: ${{ needs.release.outputs.tag }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: System libraries
@@ -47,7 +65,7 @@ jobs:
       - name: Package
         id: pkg
         run: |
-          name="poole-${{ needs.release-please.outputs.tag }}-${{ matrix.target }}"
+          name="poole-${{ needs.release.outputs.tag }}-${{ matrix.target }}"
           mkdir "$name"
           cp target/release/poole target/release/poole-gui README.md "$name/"
           tar czf "$name.tar.gz" "$name"
@@ -56,4 +74,4 @@ jobs:
       - name: Upload to the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ needs.release-please.outputs.tag }}" "${{ steps.pkg.outputs.name }}.tar.gz"* --clobber
+        run: gh release upload "${{ needs.release.outputs.tag }}" "${{ steps.pkg.outputs.name }}.tar.gz"* --clobber
