@@ -1,3 +1,9 @@
+# [1.2.0](https://github.com/ClementBobin/Poole/compare/v1.1.0...v1.2.0) (2026-12-18)
+
+### Features
+
+* rename project from Hydereport to Poole and update related configurations ([2750926](https://github.com/ClementBobin/Poole/commit/2750926ba4dac2f686dbe3281104ae95dcc201ac))
+
 # [1.1.0](https://github.com/ClementBobin/Poole/compare/v1.0.0...v1.1.0) (2026-12-18)
 
 ### Features
