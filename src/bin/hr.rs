@@ -1,7 +1,7 @@
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use hydereport::system::{desktop, shell};
-use hydereport::{auth, backend::Client, config, types::{insert, Item}, ORG};
+use poole::system::{desktop, shell};
+use poole::{auth, backend::Client, config, types::{insert, Item}, ORG};
 use std::{fs, io::Write, process::Command};
 
 #[derive(Parser)]

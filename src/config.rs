@@ -1,11 +1,11 @@
-//! Files under ~/.config/hydereport: the OAuth token and the follow/seen state.
+//! Files under ~/.config/poole: the OAuth token and the follow/seen state.
 use anyhow::{Context, Result};
 use std::{collections::BTreeMap, fs, io::Write, os::unix::fs::OpenOptionsExt, path::PathBuf};
 
 pub type State = BTreeMap<String, String>;
 
 pub fn dir() -> Result<PathBuf> {
-    let d = dirs::config_dir().context("no config dir")?.join("hydereport");
+    let d = dirs::config_dir().context("no config dir")?.join("poole");
     fs::create_dir_all(&d)?;
     Ok(d)
 }

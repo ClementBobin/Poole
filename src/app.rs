@@ -1,8 +1,8 @@
 //! App state, messages, update loop and root view.
 use crate::{theme, ui, views};
-use hydereport::auth::{self, Device};
-use hydereport::system::{desktop, shell};
-use hydereport::{backend::Client, types::{insert, Item, Template}};
+use poole::auth::{self, Device};
+use poole::system::{desktop, shell};
+use poole::{backend::Client, types::{insert, Item, Template}};
 use iced::widget::{column, container, row, text_editor};
 use iced::{Element, Length, Task};
 

@@ -15,7 +15,7 @@ impl std::fmt::Debug for Client {
 
 pub(crate) fn s(v: &Value) -> String { v.as_str().unwrap_or_default().to_string() }
 pub(crate) fn http() -> Result<reqwest::blocking::Client> {
-    Ok(reqwest::blocking::Client::builder().user_agent("hydereport").timeout(Duration::from_secs(30)).build()?)
+    Ok(reqwest::blocking::Client::builder().user_agent("poole").timeout(Duration::from_secs(30)).build()?)
 }
 
 impl Client {

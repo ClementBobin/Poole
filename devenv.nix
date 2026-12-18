@@ -6,5 +6,5 @@ in
   languages.rust.enable = true;
   packages = [ pkgs.pkg-config pkgs.libnotify pkgs.xdg-utils ] ++ gui;
   env.LD_LIBRARY_PATH = lib.makeLibraryPath gui;
-  scripts.gui.exec = "cargo run --release --bin hr-gui";
+  scripts.gui.exec = "cargo run --release --bin poole-gui";
 }
