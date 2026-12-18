@@ -46,3 +46,4 @@ Run `cargo install --path . --bin hr --no-default-features`, then:
       Timer = { OnCalendar = "hourly"; Persistent = true; };
       Install.WantedBy = [ "timers.target" ];
     };
+
