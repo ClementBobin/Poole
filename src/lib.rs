@@ -4,5 +4,3 @@ pub mod backend;
 pub mod config;
 pub mod system;
 pub mod types;
-
-pub const ORG: &str = "Hydenix";

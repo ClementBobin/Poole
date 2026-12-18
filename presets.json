@@ -1,0 +1,4 @@
+[
+  { "slug": "hydenix", "label": "Hydenix", "org": "Hydenix", "client_id": "", "builtin": true },
+  { "slug": "nixos", "label": "NixOS", "org": "NixOS", "client_id": "", "builtin": false }
+]

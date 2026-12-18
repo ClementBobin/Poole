@@ -5,7 +5,7 @@ mod ui;
 mod views;
 
 fn main() -> iced::Result {
-    iced::application("Poole", app::App::update, app::App::view)
+    iced::application("Hydereport", app::App::update, app::App::view)
         .theme(|_| theme::theme())
         .run_with(app::App::new)
 }

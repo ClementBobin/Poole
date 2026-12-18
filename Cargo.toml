@@ -1,10 +1,10 @@
 [package]
 name = "poole"
-version = "1.2.0"
+version = "1.0.0"
 edition = "2021"
 autobins = false
 default-run = "poole"
-description = "Report, view and follow issues, discussions and releases across a GitHub organisation"
+description = "Report, view and follow issues, discussions and releases across GitHub organisations"
 repository = "https://github.com/ClementBobin/Poole"
 
 [features]

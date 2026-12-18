@@ -1,6 +1,6 @@
-//! GitHub client: REST for issues and releases, GraphQL for discussions.
-use crate::types::{Item, Template};
-use crate::{config, ORG};
+//! GitHub client for one profile: REST for issues and releases, GraphQL for discussions.
+use crate::types::{Item, Profile, Template};
+use crate::config;
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -8,7 +8,7 @@ use std::time::Duration;
 const API: &str = "https://api.github.com";
 
 #[derive(Clone)]
-pub struct Client { http: reqwest::blocking::Client, token: String }
+pub struct Client { http: reqwest::blocking::Client, token: String, slug: String, org: String }
 impl std::fmt::Debug for Client {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("Client") }
 }
@@ -19,8 +19,11 @@ pub(crate) fn http() -> Result<reqwest::blocking::Client> {
 }
 
 impl Client {
-    pub fn new(token: &str) -> Result<Self> { Ok(Self { http: http()?, token: token.into() }) }
-    pub fn load() -> Result<Self> { Self::new(&config::load_token()?) }
+    pub fn new(p: &Profile, token: &str) -> Result<Self> {
+        Ok(Self { http: http()?, token: token.into(), slug: p.slug.clone(), org: p.org.clone() })
+    }
+    pub fn load(p: &Profile) -> Result<Self> { Self::new(p, &config::load_token(&p.slug)?) }
+    pub fn org(&self) -> &str { &self.org }
 
     fn send(&self, r: reqwest::blocking::RequestBuilder) -> Result<Value> {
         let r = r.bearer_auth(&self.token).header("Accept", "application/vnd.github+json").send()?;
@@ -38,13 +41,15 @@ impl Client {
     }
 
     pub fn repos(&self) -> Result<Vec<String>> {
-        let v = self.get(&format!("/orgs/{ORG}/repos?per_page=100"))?;
+        let org = &self.org;
+        let v = self.get(&format!("/orgs/{org}/repos?per_page=100"))?;
         Ok(v.as_array().into_iter().flatten().filter(|r| r["archived"] != true).map(|r| s(&r["name"])).collect())
     }
     /// Repo templates first, then the org-wide ones in the .github repo.
     pub fn templates(&self, repo: &str) -> Result<Vec<Template>> {
-        let files = self.get(&format!("/repos/{ORG}/{repo}/contents/.github/ISSUE_TEMPLATE"))
-            .or_else(|_| self.get(&format!("/repos/{ORG}/.github/contents/.github/ISSUE_TEMPLATE")))
+        let org = &self.org;
+        let files = self.get(&format!("/repos/{org}/{repo}/contents/.github/ISSUE_TEMPLATE"))
+            .or_else(|_| self.get(&format!("/repos/{org}/.github/contents/.github/ISSUE_TEMPLATE")))
             .unwrap_or_default();
         let mut out = vec![];
         for f in files.as_array().into_iter().flatten() {
@@ -56,11 +61,12 @@ impl Client {
         Ok(out)
     }
     pub fn create(&self, repo: &str, title: &str, body: &str, labels: &[String]) -> Result<String> {
-        let v = self.post(&format!("/repos/{ORG}/{repo}/issues"), json!({ "title": title, "body": body, "labels": labels }))?;
+        let org = &self.org;
+        let v = self.post(&format!("/repos/{org}/{repo}/issues"), json!({ "title": title, "body": body, "labels": labels }))?;
         Ok(s(&v["html_url"]))
     }
     pub fn issues(&self, extra: &str) -> Result<Vec<Item>> {
-        let q = format!("org:{ORG} is:issue {extra}");
+        let q = format!("org:{} is:issue {extra}", self.org);
         let v = self.send(self.http.get(format!("{API}/search/issues")).query(&[("q", q.as_str()), ("per_page", "50")]))?;
         Ok(v["items"].as_array().into_iter().flatten().map(|i| Item {
             repo: s(&i["repository_url"]).rsplit('/').next().unwrap_or_default().into(),
@@ -68,38 +74,42 @@ impl Client {
         }).collect())
     }
     pub fn view(&self, repo: &str, n: u64) -> Result<String> {
-        let i = self.get(&format!("/repos/{ORG}/{repo}/issues/{n}"))?;
-        let c = self.get(&format!("/repos/{ORG}/{repo}/issues/{n}/comments?per_page=100"))?;
+        let org = &self.org;
+        let i = self.get(&format!("/repos/{org}/{repo}/issues/{n}"))?;
+        let c = self.get(&format!("/repos/{org}/{repo}/issues/{n}/comments?per_page=100"))?;
         let mut out = format!("#{n} {} [{}]\n{}\n\n{}\n", s(&i["title"]), s(&i["state"]), s(&i["html_url"]), s(&i["body"]));
         for c in c.as_array().into_iter().flatten() { out += &format!("\n--- {}\n{}\n", s(&c["user"]["login"]), s(&c["body"])) }
         Ok(out)
     }
     pub fn discussions(&self) -> Result<Vec<Item>> {
-        let v = self.graphql(format!(r#"{{ search(query: "org:{ORG} sort:updated-desc", type: DISCUSSION, first: 30) {{ nodes {{ ... on Discussion {{ number title url updatedAt repository {{ name }} }} }} }} }}"#))?;
+        let org = &self.org;
+        let v = self.graphql(format!(r#"{{ search(query: "org:{org} sort:updated-desc", type: DISCUSSION, first: 30) {{ nodes {{ ... on Discussion {{ number title url updatedAt repository {{ name }} }} }} }} }}"#))?;
         Ok(v["search"]["nodes"].as_array().into_iter().flatten().map(|d| Item {
             repo: s(&d["repository"]["name"]), number: d["number"].as_u64().unwrap_or(0), title: s(&d["title"]), updated: s(&d["updatedAt"]), url: s(&d["url"]),
         }).collect())
     }
     pub fn discussion(&self, repo: &str, n: u64) -> Result<String> {
-        let repo = json!(repo);
-        let v = self.graphql(format!(r#"{{ repository(owner: "{ORG}", name: {repo}) {{ discussion(number: {n}) {{ title url body comments(first: 50) {{ nodes {{ author {{ login }} body }} }} }} }} }}"#))?;
+        let (org, repo) = (&self.org, json!(repo));
+        let v = self.graphql(format!(r#"{{ repository(owner: "{org}", name: {repo}) {{ discussion(number: {n}) {{ title url body comments(first: 50) {{ nodes {{ author {{ login }} body }} }} }} }} }}"#))?;
         let d = &v["repository"]["discussion"];
         let mut out = format!("{}\n{}\n\n{}\n", s(&d["title"]), s(&d["url"]), s(&d["body"]));
         for c in d["comments"]["nodes"].as_array().into_iter().flatten() { out += &format!("\n--- {}\n{}\n", s(&c["author"]["login"]), s(&c["body"])) }
         Ok(out)
     }
     pub fn follow(&self, repo: &str, n: u64, on: bool) -> Result<()> {
-        let mut st = config::load_state();
+        let org = &self.org;
+        let mut st = config::load_state(&self.slug);
         let key = format!("issue:{repo}#{n}");
-        if on { st.insert(key, s(&self.get(&format!("/repos/{ORG}/{repo}/issues/{n}"))?["updated_at"])); } else { st.remove(&key); }
-        config::save_state(&st)
+        if on { st.insert(key, s(&self.get(&format!("/repos/{org}/{repo}/issues/{n}"))?["updated_at"])); } else { st.remove(&key); }
+        config::save_state(&self.slug, &st)
     }
     /// New releases, followed issues that changed, discussion activity.
     pub fn check(&self) -> Result<Vec<String>> {
-        let (mut st, mut news) = (config::load_state(), vec![]);
+        let org = &self.org;
+        let (mut st, mut news) = (config::load_state(&self.slug), vec![]);
         let first = !st.keys().any(|k| k.starts_with("disc:"));
         for repo in self.repos()? {
-            let Ok(r) = self.get(&format!("/repos/{ORG}/{repo}/releases/latest")) else { continue };
+            let Ok(r) = self.get(&format!("/repos/{org}/{repo}/releases/latest")) else { continue };
             let tag = s(&r["tag_name"]);
             if st.insert(format!("rel:{repo}"), tag.clone()).as_ref() != Some(&tag) {
                 news.push(format!("Release {repo} {tag}: {}", s(&r["html_url"])));
@@ -108,7 +118,7 @@ impl Client {
         let followed: Vec<String> = st.keys().filter_map(|k| k.strip_prefix("issue:").map(String::from)).collect();
         for key in followed {
             let Some((repo, n)) = key.split_once('#') else { continue };
-            let i = self.get(&format!("/repos/{ORG}/{repo}/issues/{n}"))?;
+            let i = self.get(&format!("/repos/{org}/{repo}/issues/{n}"))?;
             let at = s(&i["updated_at"]);
             if st.insert(format!("issue:{key}"), at.clone()).as_ref() != Some(&at) {
                 news.push(format!("Updated {key}: {}", s(&i["html_url"])));
@@ -118,7 +128,7 @@ impl Client {
             let old = st.insert(format!("disc:{}#{}", d.repo, d.number), d.updated.clone());
             if !first && old.as_ref() != Some(&d.updated) { news.push(format!("Discussion {}: {} {}", d.repo, d.title, d.url)) }
         }
-        config::save_state(&st)?;
+        config::save_state(&self.slug, &st)?;
         Ok(news)
     }
 }

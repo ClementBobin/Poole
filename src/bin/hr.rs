@@ -1,16 +1,24 @@
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use poole::system::{desktop, shell};
-use poole::{auth, backend::Client, config, types::{insert, Item}, ORG};
+use poole::{auth, backend::Client, config, types::{insert, Item, Profile}};
 use std::{fs, io::Write, process::Command};
 
 #[derive(Parser)]
-#[command(name = "hr", about = "Report and follow Hydenix issues")]
-struct Cli { #[command(subcommand)] cmd: Cmd }
+#[command(name = "poole", about = "Report and follow GitHub issues across organisations")]
+struct Cli {
+    /// Profile slug (default: the active one, or $POOLE_PROFILE)
+    #[arg(short, long, global = true)]
+    profile: Option<String>,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
 
 #[derive(Subcommand)]
 enum Cmd {
     Login,
+    /// Manage profiles: an organisation plus its OAuth client ID
+    Profile { #[command(subcommand)] cmd: ProfileCmd },
     Repos,
     /// Create an issue from the repo's templates
     Report {
@@ -25,7 +33,27 @@ enum Cmd {
     Unfollow { repo: String, number: u64 },
     Discussions,
     Discussion { repo: String, number: u64 },
-    Check { #[arg(long)] notify: bool },
+    Check {
+        #[arg(long)] notify: bool,
+        /// Check every logged-in profile
+        #[arg(long)] all: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ProfileCmd {
+    List,
+    /// Apps you can install with your own client ID
+    Market,
+    Add {
+        slug: String,
+        /// Start from a market entry
+        #[arg(long)] from: Option<String>,
+        #[arg(long)] org: Option<String>,
+        #[arg(long)] client_id: Option<String>,
+    },
+    Use { slug: String },
+    Remove { slug: String },
 }
 
 fn ask(q: &str) -> Result<String> {
@@ -38,6 +66,47 @@ fn ask(q: &str) -> Result<String> {
 fn yes(q: &str) -> Result<bool> { Ok(ask(&format!("{q} [y/N]"))?.eq_ignore_ascii_case("y")) }
 fn show(items: Vec<Item>) {
     for i in items { println!("{}#{}  {}  ({})", i.repo, i.number, i.title, i.updated) }
+}
+
+fn profile(cmd: ProfileCmd) -> Result<()> {
+    match cmd {
+        ProfileCmd::List => {
+            let active = config::resolve(None).ok().map(|p| p.slug);
+            for p in config::profiles() {
+                println!("{} {}  {}{}", if active.as_ref() == Some(&p.slug) { "*" } else { " " }, p.slug, p.org, if p.builtin { "  (built in)" } else { "" })
+            }
+        }
+        ProfileCmd::Market => for p in config::market() { println!("{}  {}  {}", p.slug, p.org, p.label) },
+        ProfileCmd::Add { slug, from, org, client_id } => {
+            let base = match from {
+                Some(f) => Some(config::market().into_iter().find(|p| p.slug == f).context("not in the market, see `poole profile market`")?),
+                None => None,
+            };
+            let org = org.or(base.as_ref().map(|b| b.org.clone())).context("--org or --from is required")?;
+            let client_id = match client_id.or(base.as_ref().map(|b| b.client_id.clone()).filter(|c| !c.is_empty())) {
+                Some(c) => c,
+                None => ask("OAuth client ID:")?,
+            };
+            let label = base.map(|b| b.label).unwrap_or(org.clone());
+            config::add_profile(&Profile { slug: slug.clone(), label, org, client_id, builtin: false })?;
+            println!("Added `{slug}`. Next: poole login -p {slug}");
+        }
+        ProfileCmd::Use { slug } => config::set_active(&slug)?,
+        ProfileCmd::Remove { slug } => config::remove_profile(&slug)?,
+    }
+    Ok(())
+}
+
+fn check_all(notify: bool) -> Result<()> {
+    for p in config::profiles() {
+        let Ok(gh) = Client::load(&p) else { continue };
+        for n in gh.check()? {
+            let line = format!("[{}] {n}", p.slug);
+            println!("{line}");
+            if notify { desktop::notify(&line) }
+        }
+    }
+    Ok(())
 }
 
 fn report(gh: Client, repo: String, kind: Option<String>, extra: Vec<String>) -> Result<()> {
@@ -73,22 +142,28 @@ fn report(gh: Client, repo: String, kind: Option<String>, extra: Vec<String>) ->
 }
 
 fn main() -> Result<()> {
-    let cmd = Cli::parse().cmd;
+    let Cli { profile: slug, cmd } = Cli::parse();
+    match cmd {
+        Cmd::Profile { cmd } => return profile(cmd),
+        Cmd::Check { notify, all: true } => return check_all(notify),
+        _ => {}
+    }
+    let p = config::resolve(slug)?;
     if let Cmd::Login = cmd {
-        let d = auth::login_start()?;
-        println!("Open {} and enter {}", d.url, d.code);
+        let d = auth::login_start(&p)?;
+        println!("[{}] Open {} and enter {}", p.slug, d.url, d.code);
         auth::login_wait(&d)?;
         println!("Logged in.");
         return Ok(());
     }
-    let gh = Client::load()?;
+    let gh = Client::load(&p)?;
     match cmd {
-        Cmd::Login => {}
+        Cmd::Login | Cmd::Profile { .. } => {}
         Cmd::Repos => println!("{}", gh.repos()?.join("\n")),
         Cmd::Report { repo, kind, extra } => report(gh, repo, kind, extra)?,
         Cmd::List { repo, mine } => {
             let mut q = String::from("is:open");
-            if let Some(r) = repo { q += &format!(" repo:{ORG}/{r}") }
+            if let Some(r) = repo { q += &format!(" repo:{}/{r}", gh.org()) }
             if mine { q += " author:@me" }
             show(gh.issues(&q)?)
         }
@@ -97,7 +172,7 @@ fn main() -> Result<()> {
         Cmd::Unfollow { repo, number } => gh.follow(&repo, number, false)?,
         Cmd::Discussions => show(gh.discussions()?),
         Cmd::Discussion { repo, number } => println!("{}", gh.discussion(&repo, number)?),
-        Cmd::Check { notify } => {
+        Cmd::Check { notify, .. } => {
             for n in gh.check()? {
                 println!("{n}");
                 if notify { desktop::notify(&n) }

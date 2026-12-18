@@ -1,20 +1,24 @@
 //! App state, messages, update loop and root view.
 use crate::{theme, ui, views};
-use poole::auth::{self, Device};
-use poole::system::{desktop, shell};
-use poole::{backend::Client, types::{insert, Item, Template}};
 use iced::widget::{column, container, row, text_editor};
 use iced::{Element, Length, Task};
+use poole::auth::{self, Device};
+use poole::system::{desktop, shell};
+use poole::{backend::Client, config, types::{insert, Item, Profile, Template}};
 
 pub type Res<T> = Result<T, String>;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Tab { Report, Issues, Mine, Discussions, News }
-pub const TABS: [(Tab, &str); 5] = [(Tab::Report, "Report"), (Tab::Issues, "Issues"), (Tab::Mine, "My issues"), (Tab::Discussions, "Discussions"), (Tab::News, "News")];
+pub enum Tab { Report, Issues, Mine, Discussions, News, Profiles }
+pub const TABS: [(Tab, &str); 6] = [
+    (Tab::Report, "Report"), (Tab::Issues, "Issues"), (Tab::Mine, "My issues"),
+    (Tab::Discussions, "Discussions"), (Tab::News, "News"), (Tab::Profiles, "Profiles"),
+];
 
 #[derive(Clone, Debug)]
 pub enum Msg {
     Login, LoginStarted(Res<Device>), LoggedIn(Res<Client>),
+    Profile(String), Pick(usize), NewSlug(String), NewOrg(String), NewCid(String), AddProfile, RemoveProfile(String),
     Repos(Res<Vec<String>>), Repo(String), Templates(Res<Vec<Template>>), Kind(String),
     Title(String), Edit(text_editor::Action), Run(String), Ran(String, Res<String>),
     Reviewed(bool), Submit, Created(Res<String>),
@@ -31,6 +35,8 @@ fn work<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Send + 'stati
 
 pub struct App {
     pub gh: Option<Client>, pub code: Option<(String, String)>, pub status: String, pub tab: Tab,
+    pub profiles: Vec<Profile>, pub market: Vec<Profile>, pub profile: Option<Profile>,
+    pub new_slug: String, pub new_org: String, pub new_cid: String,
     pub repos: Vec<String>, pub repo: Option<String>, pub tpls: Vec<Template>, pub kind: Option<String>,
     pub title: String, pub body: text_editor::Content, pub cmds: Vec<String>, pub done: Vec<String>, pub reviewed: bool,
     pub items: Vec<Item>, pub sel: Option<usize>, pub detail: String, pub news: Vec<String>,
@@ -38,10 +44,14 @@ pub struct App {
 
 impl App {
     pub fn new() -> (Self, Task<Msg>) {
-        let gh = Client::load().ok();
+        let profile = config::resolve(None).ok();
+        let gh = profile.as_ref().and_then(|p| Client::load(p).ok());
         let task = gh.clone().map(|c| work(move || c.repos(), Msg::Repos)).unwrap_or_else(Task::none);
         let app = Self {
-            gh, code: None, status: String::new(), tab: Tab::Report, repos: vec![], repo: None, tpls: vec![], kind: None,
+            gh, code: None, status: String::new(), tab: if profile.is_some() { Tab::Report } else { Tab::Profiles },
+            profiles: config::profiles(), market: config::market(), profile,
+            new_slug: String::new(), new_org: String::new(), new_cid: String::new(),
+            repos: vec![], repo: None, tpls: vec![], kind: None,
             title: String::new(), body: text_editor::Content::new(), cmds: vec![], done: vec![], reviewed: false,
             items: vec![], sel: None, detail: String::new(), news: vec![],
         };
@@ -51,6 +61,12 @@ impl App {
     fn ok<T>(&mut self, r: Res<T>) -> Option<T> {
         match r { Ok(v) => { self.status.clear(); Some(v) } Err(e) => { self.status = e; None } }
     }
+    /// Forget everything tied to the previous profile.
+    fn reset(&mut self) {
+        (self.repos, self.repo, self.tpls, self.kind) = (vec![], None, vec![], None);
+        (self.title, self.body, self.cmds, self.done) = (String::new(), text_editor::Content::new(), vec![], vec![]);
+        (self.items, self.sel, self.detail, self.news, self.code, self.reviewed) = (vec![], None, String::new(), vec![], None, false);
+    }
     fn pick(&mut self, i: usize) {
         let Some(t) = self.tpls.get(i).cloned() else { return };
         self.cmds = t.commands();
@@ -59,7 +75,7 @@ impl App {
         (self.done, self.reviewed) = (vec![], false);
     }
     fn load(&self) -> Task<Msg> {
-        let (g, tab) = (self.gh(), self.tab);
+        let (Some(g), tab) = (self.gh.clone(), self.tab) else { return Task::none() };
         match tab {
             Tab::Issues | Tab::Mine | Tab::Discussions => work(move || match tab {
                 Tab::Discussions => g.discussions(),
@@ -72,7 +88,7 @@ impl App {
 
     pub fn update(&mut self, m: Msg) -> Task<Msg> {
         match m {
-            Msg::Login => return work(auth::login_start, Msg::LoginStarted),
+            Msg::Login => if let Some(p) = self.profile.clone() { return work(move || auth::login_start(&p), Msg::LoginStarted) },
             Msg::LoginStarted(r) => if let Some(d) = self.ok(r) {
                 desktop::open_url(&d.url);
                 self.code = Some((d.code.clone(), d.url.clone()));
@@ -83,6 +99,37 @@ impl App {
                 self.code = None;
                 return work(move || c.repos(), Msg::Repos);
             },
+            Msg::Profile(slug) => {
+                let Some(p) = self.profiles.iter().find(|p| p.slug == slug).cloned() else { return Task::none() };
+                let _ = config::set_active(&p.slug);
+                self.reset();
+                self.gh = Client::load(&p).ok();
+                self.profile = Some(p);
+                if self.tab == Tab::Profiles { self.tab = Tab::Report }
+                return match self.gh.clone() { Some(c) => work(move || c.repos(), Msg::Repos), None => Task::none() };
+            }
+            Msg::Pick(i) => if let Some(p) = self.market.get(i) {
+                (self.new_slug, self.new_org, self.new_cid) = (p.slug.clone(), p.org.clone(), p.client_id.clone());
+            },
+            Msg::NewSlug(s) => self.new_slug = s,
+            Msg::NewOrg(s) => self.new_org = s,
+            Msg::NewCid(s) => self.new_cid = s,
+            Msg::AddProfile => {
+                let p = Profile { slug: self.new_slug.trim().into(), label: self.new_org.trim().into(), org: self.new_org.trim().into(), client_id: self.new_cid.trim().into(), builtin: false };
+                match config::add_profile(&p) {
+                    Ok(()) => {
+                        (self.new_slug, self.new_org, self.new_cid) = (String::new(), String::new(), String::new());
+                        self.profiles = config::profiles();
+                        return self.update(Msg::Profile(p.slug));
+                    }
+                    Err(e) => self.status = e.to_string(),
+                }
+            }
+            Msg::RemoveProfile(slug) => {
+                let _ = config::remove_profile(&slug);
+                self.profiles = config::profiles();
+                if self.profile.as_ref().is_some_and(|p| p.slug == slug) { (self.profile, self.gh) = (None, None); self.reset() }
+            }
             Msg::Repos(r) => if let Some(v) = self.ok(r) { self.repos = v },
             Msg::Repo(r) => {
                 self.repo = Some(r.clone());
@@ -136,8 +183,13 @@ impl App {
     }
 
     pub fn view(&self) -> Element<'_, Msg> {
-        if self.gh.is_none() { return views::login::view(self) }
-        let page = match self.tab { Tab::Report => views::report::view(self), Tab::News => views::news::view(self), _ => views::list::view(self) };
+        let page = match self.tab {
+            Tab::Profiles => views::profiles::view(self),
+            _ if self.gh.is_none() => views::login::view(self),
+            Tab::Report => views::report::view(self),
+            Tab::News => views::news::view(self),
+            _ => views::list::view(self),
+        };
         row![
             views::sidebar::view(self),
             container(column![page, ui::heading::caption(self.status.as_str())].spacing(theme::GAP))
