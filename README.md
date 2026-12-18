@@ -1,4 +1,4 @@
-# hydereport
+# Poole
 
 Report, view and follow issues, discussions and releases across the Hydenix org.
 `hr` is the command line tool, `hr-gui` is the native desktop app (Iced, pure Rust).
@@ -22,7 +22,7 @@ Report, view and follow issues, discussions and releases across the Hydenix org.
 ## Setup
 1. Create a GitHub OAuth App and tick **Enable Device Flow**. Only the client ID is needed (no secret).
 2. `direnv allow` (or `devenv shell`)
-3. `export HYDEREPORT_CLIENT_ID=<client id>` (set it at build time to embed it)
+3. `export POOLE_CLIENT_ID=<client id>` (set it at build time to embed it)
 4. `cargo run -- login` (the desktop app can also log in with its own button)
 
 ## CLI
@@ -37,12 +37,12 @@ Report, view and follow issues, discussions and releases across the Hydenix org.
 ## Hourly notifications (home-manager)
 Run `cargo install --path . --bin hr --no-default-features`, then:
 
-    systemd.user.services.hydereport.Service = {
+    systemd.user.services.poole.Service = {
       Type = "oneshot";
       Environment = "PATH=${pkgs.libnotify}/bin";
       ExecStart = "%h/.cargo/bin/hr check --notify";
     };
-    systemd.user.timers.hydereport = {
+    systemd.user.timers.poole = {
       Timer = { OnCalendar = "hourly"; Persistent = true; };
       Install.WantedBy = [ "timers.target" ];
     };

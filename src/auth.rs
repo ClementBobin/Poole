@@ -12,9 +12,9 @@ impl std::fmt::Debug for Device {
 }
 
 fn client_id() -> Result<String> {
-    std::env::var("HYDEREPORT_CLIENT_ID").ok()
-        .or(option_env!("HYDEREPORT_CLIENT_ID").map(String::from))
-        .context("set HYDEREPORT_CLIENT_ID to your OAuth app client ID")
+    std::env::var("POOLE_CLIENT_ID").ok()
+        .or(option_env!("POOLE_CLIENT_ID").map(String::from))
+        .context("set POOLE_CLIENT_ID to your OAuth app client ID")
 }
 fn oauth(url: &str, form: &[(&str, &str)]) -> Result<Value> {
     Ok(http()?.post(url).header("Accept", "application/json").form(form).send()?.json()?)
