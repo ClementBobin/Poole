@@ -1,3 +1,9 @@
+# [1.3.0](https://github.com/ClementBobin/Poole/compare/v1.2.0...v1.3.0) (2026-12-18)
+
+### Features
+
+* add newline at the end of README.md for consistency ([9a3ca47](https://github.com/ClementBobin/Poole/commit/9a3ca47cdd4a0ce6d91c7bf45c360aaf495bb4a6))
+
 # [1.2.0](https://github.com/ClementBobin/Poole/compare/v1.1.0...v1.2.0) (2026-12-18)
 
 ### Features
