@@ -1,21 +1,27 @@
 [package]
-name = "poole"
-version = "1.0.0"
+name = "hydereport"
+version = "0.1.0"
 edition = "2021"
-default-run = "poole"
-description = "Report, view and follow issues, discussions and releases across a GitHub organisation"
-repository = "https://github.com/ClementBobin/Poole"
+autobins = false
+default-run = "hr"
+
+[features]
+default = ["gui"]
+gui = ["dep:iced"]
+
+[[bin]]
+name = "hr"
+path = "src/bin/hr.rs"
+
+[[bin]]
+name = "hr-gui"
+path = "src/main.rs"
+required-features = ["gui"]
 
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 dirs = "5"
-eframe = "0.29"
+iced = { version = "0.13", features = ["thread-pool"], optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
-serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-toml = "0.8"
-
-[profile.release]
-lto = "thin"
-strip = true

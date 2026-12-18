@@ -1,10 +1,11 @@
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use poole::*;
+use hydereport::system::{desktop, shell};
+use hydereport::{auth, backend::Client, config, types::{insert, Item}, ORG};
 use std::{fs, io::Write, process::Command};
 
 #[derive(Parser)]
-#[command(name = "poole", about = "Report and follow issues of a GitHub organisation")]
+#[command(name = "hr", about = "Report and follow Hydenix issues")]
 struct Cli { #[command(subcommand)] cmd: Cmd }
 
 #[derive(Subcommand)]
@@ -35,7 +36,6 @@ fn ask(q: &str) -> Result<String> {
     Ok(a.trim().into())
 }
 fn yes(q: &str) -> Result<bool> { Ok(ask(&format!("{q} [y/N]"))?.eq_ignore_ascii_case("y")) }
-
 fn show(items: Vec<Item>) {
     for i in items { println!("{}#{}  {}  ({})", i.repo, i.number, i.title, i.updated) }
 }
@@ -52,13 +52,13 @@ fn report(gh: Client, repo: String, kind: Option<String>, extra: Vec<String>) ->
     let t = all.swap_remove(idx);
     let title = format!("{}{}", t.title, ask(&format!("Title: {}", t.title))?);
     let mut body = t.body.clone();
-    for c in commands(&body) {
-        if yes(&format!("Run `{c}`?"))? { body = insert(&body, &c, &run(&c)) }
+    for c in t.commands() {
+        if yes(&format!("Run `{c}`?"))? { body = insert(&body, &c, &shell::run(&c)) }
     }
     for c in extra {
-        if yes(&format!("Run `{c}`?"))? { body += &format!("\n\n<details><summary>{c}</summary>\n\n```\n{}\n```\n</details>", run(&c)) }
+        if yes(&format!("Run `{c}`?"))? { body += &format!("\n\n<details><summary>{c}</summary>\n\n```\n{}\n```\n</details>", shell::run(&c)) }
     }
-    let draft = dir()?.join("draft.md");
+    let draft = config::dir()?.join("draft.md");
     fs::write(&draft, body)?;
     let editor = std::env::var("EDITOR").unwrap_or("nano".into());
     let mut parts = editor.split_whitespace();
@@ -75,9 +75,9 @@ fn report(gh: Client, repo: String, kind: Option<String>, extra: Vec<String>) ->
 fn main() -> Result<()> {
     let cmd = Cli::parse().cmd;
     if let Cmd::Login = cmd {
-        let d = login_start()?;
+        let d = auth::login_start()?;
         println!("Open {} and enter {}", d.url, d.code);
-        login_wait(&d)?;
+        auth::login_wait(&d)?;
         println!("Logged in.");
         return Ok(());
     }
@@ -87,9 +87,8 @@ fn main() -> Result<()> {
         Cmd::Repos => println!("{}", gh.repos()?.join("\n")),
         Cmd::Report { repo, kind, extra } => report(gh, repo, kind, extra)?,
         Cmd::List { repo, mine } => {
-            let org = org();
             let mut q = String::from("is:open");
-            if let Some(r) = repo { q += &format!(" repo:{org}/{r}") }
+            if let Some(r) = repo { q += &format!(" repo:{ORG}/{r}") }
             if mine { q += " author:@me" }
             show(gh.issues(&q)?)
         }
@@ -101,7 +100,7 @@ fn main() -> Result<()> {
         Cmd::Check { notify } => {
             for n in gh.check()? {
                 println!("{n}");
-                if notify { Command::new("notify-send").args(["Poole", &n]).status()?; }
+                if notify { desktop::notify(&n) }
             }
         }
     }

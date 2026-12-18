@@ -1,5 +1,3 @@
 target/
 .devenv*
 devenv.local.nix
-result
-result-*
